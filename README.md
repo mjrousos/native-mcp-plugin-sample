@@ -1,162 +1,239 @@
 # Native MCP server in a cross-platform Copilot plugin
 
-This sample packages three native executables in one plugin. A small JavaScript
-launcher chooses the executable using `process.platform` and `process.arch`, then
-connects its standard input/output directly to Copilot's MCP transport.
+Native MCP servers often ship a separate executable for each operating system
+and CPU architecture. An MCP server configuration names one command and cannot
+choose between OS-specific commands itself. This sample shows **two ways** to
+bundle Windows x64, macOS Apple Silicon, and macOS Intel builds in one Copilot
+plugin and run the right one automatically:
+
+| | Approach 1: Node.js launcher | Approach 2: Copilot extension |
+| --- | --- | --- |
+| Plugin | `plugins\native-mcp-node-launcher` | `plugins\native-mcp-extension` |
+| How the server is registered | Static `mcp.json` runs `node launch.cjs` | `extension.mjs` calls `joinSession({ mcp: ... })` |
+| Who runs the selection script | A separately installed `node` on PATH | Copilot's built-in JavaScript runtime |
+| User must install Node.js | **Yes** | **No** |
+| Copilot features required | Standard plugin MCP support | **Experimental** CLI extensions |
+| MCP server name | `native-platform-node` | `native-platform-extension` |
+
+Both plugins bundle the same native binaries and expose the same
+`native_platform` tool. Install **one** of them; they use different server
+names so installing both does not conflict, but you would see the tool twice.
 
 The dummy server is written in Go to make native cross-compilation easy, with no
 external dependencies or platform-specific compiler toolchains. You can replace
-its executables with any native stdio MCP server, regardless of implementation
-language. End users do not need Go.
+its executables with any native MCP server that communicates over stdio.
+End users do not need Go.
 
-## The problem this solves
+## Which approach should I use?
 
-Native MCP servers often ship separate executables for different operating
-systems and CPU architectures. This sample bundles Windows x64, macOS Apple
-Silicon, and macOS Intel builds so users can install one plugin rather than
-choose a different plugin for each platform.
+Both approaches keep your MCP server native: there is no need to rewrite it in
+JavaScript, wrap its tools, or run an HTTP service.
 
-An MCP server configuration specifies a command to launch; it does not select
-between OS-specific commands for you. This sample makes that one command
-`node launch.cjs`. The launcher selects the native executable at runtime. All
-three binaries are shipped together, but only the selected one runs.
+**Use the Copilot extension (approach 2)** when your users run different
+operating systems or architectures **and** you cannot rely on them having
+Node.js installed. It depends only on Copilot itself.
 
-The reusable technique is **a platform-neutral entry point in front of
-platform-specific executables**. Your MCP implementation stays native: there is
-no need to rewrite it in JavaScript, wrap each of its tools, or run an HTTP
-service. This example specifically assumes your server supports MCP over stdio.
+- Pros: no Node.js prerequisite; the selection logic is about 40 lines;
+  Copilot still owns and manages the native server process, exactly as with
+  `mcp.json`.
+- Cons:
+  - **Experimental.** CLI extensions and MCP registration through
+    `joinSession` require `copilot --experimental` (or
+    `/settings experimental on`) and may change. This is the largest risk.
+  - **Extensions run arbitrary code** with the user's privileges in every
+    session that loads the plugin. Some organizations restrict extensions, and
+    it asks for more trust than a declarative `mcp.json`.
+  - **Limited validation.** This sample has been tested with Copilot CLI on
+    Windows x64 with `node` absent from PATH. It has not been verified on macOS
+    or in Copilot App.
 
-## How the pieces connect
+**Use the Node.js launcher (approach 1)** when you can rely on users having
+Node.js 22 or later on PATH, or when you need to avoid experimental features
+and extension code.
+
+- Pros: uses only stable, declarative plugin MCP configuration; works wherever
+  plugin MCP servers work.
+- Cons: users must install Node.js separately. Installing Copilot CLI or
+  Copilot App does **not** provide a general-purpose `node` command, even though
+  Copilot contains its own JavaScript runtime.
+
+**Use neither** if every user runs the same OS and architecture. A plain
+`mcp.json` whose `command` is `${PLUGIN_ROOT}/bin/<platform>/server` is simpler
+than both approaches.
+
+In both approaches, selection follows the architecture of the process running
+the selection script, not necessarily the physical machine. For example, an x64
+process running under Rosetta on Apple Silicon selects the Intel binary.
+
+## Approach 1: Node.js launcher (`plugins\native-mcp-node-launcher`)
 
 ```text
-Marketplace catalog selects plugins\native-mcp-plugin-sample
-    |
-    v
 Copilot reads plugin.json and mcp.json
     |
-    | starts node with the installed plugin's launch.cjs
+    | starts `node ${PLUGIN_ROOT}/launch.cjs`  (node must be on PATH)
     v
-JavaScript launcher reads OS + architecture
+launch.cjs reads OS + architecture
     |
-    | starts exactly one executable with inherited stdio
+    | starts exactly one native executable with inherited stdio
     v
 Native MCP server handles initialize, tools/list, and tools/call
 ```
 
-1. The marketplace catalog points to the plugin directory, where `plugin.json`
-   identifies an Agent Plugins 1.0 plugin and `mcp.json` supplies its MCP server
-   configuration.
-2. The MCP configuration names `node` as the executable and passes
-   `${PLUGIN_ROOT}/launch.cjs` as its first argument. Copilot resolves
-   `${PLUGIN_ROOT}` to this plugin's installed location, so users do not need to
-   edit absolute paths after installation.
-3. `launch.cjs` looks up a binary using Node's OS and architecture identifiers.
-   It builds the executable path with `path.join(__dirname, ...)`, so path
-   separators and spaces are handled without shell quoting. The binary path is
-   independent of whichever project directory the user opened.
-4. `spawn(..., { stdio: "inherit", shell: false })` connects the native
-   process to the same input/output streams Copilot gave the launcher.
-   MCP JSON-RPC messages pass directly between Copilot and the native server.
-   The launcher does not parse, translate, or proxy those messages in JavaScript.
-5. The launcher stays alive while its child runs, reports launch failures on
-   stderr, and propagates the child's exit code. The native server owns tool
-   discovery and execution.
+1. `mcp.json` names `node` as the command and `${PLUGIN_ROOT}/launch.cjs` as
+   its argument. Copilot resolves `${PLUGIN_ROOT}` to the installed plugin
+   directory.
+2. `launch.cjs` maps `process.platform` and `process.arch` to a binary under
+   `bin`, building the path from `__dirname` so it is independent of the user's
+   project directory and safe with spaces.
+3. It spawns the binary with `stdio: "inherit"` and `shell: false`. MCP
+   messages flow directly between Copilot and the native server; the launcher
+   does not parse or proxy them.
+4. The launcher stays alive while the server runs, forwards `SIGINT` and
+   `SIGTERM`, reports launch failures on stderr, and returns the server's exit
+   code.
 
-In the dummy server, `native_platform` takes no arguments and returns the OS and
-architecture compiled into the running Go executable. That response demonstrates
-that a native binary, rather than the JavaScript launcher, handled the tool call.
-The Go implementation is a small protocol demonstration, not a production MCP
-framework; use your existing MCP implementation or SDK for a real server.
+The `node` command must be discoverable on the PATH inherited by the Copilot
+process. Restart the terminal or app after installing Node.js or changing PATH.
 
-The dummy server supports protocol versions `2024-11-05`, `2025-06-18`, and
-`2025-11-25`. For other requested versions it proposes `2025-11-25`; the client
-must support that version to continue. It deliberately does not negotiate
-`2025-03-26`, which requires JSON-RPC batching that this sample does not implement.
+## Approach 2: Copilot extension (`plugins\native-mcp-extension`)
 
-## Important: Node.js is required on PATH
+```text
+Copilot loads the plugin's extension with its own JavaScript runtime
+    |
+    | extension selects a bundled binary and registers it with joinSession()
+    v
+Copilot starts and manages the native stdio MCP server
+    |
+    v
+Native MCP server handles initialize, tools/list, and tools/call
+```
 
-**Install Node.js 22 or later separately before using this sample.** Its
-`mcp.json` explicitly launches `"command": "node"`. That command must be
-discoverable on the PATH inherited by the Copilot process.
+1. Copilot discovers
+   `com.github.copilot\extensions\native-mcp\extension.mjs` in the plugin and
+   runs it with Copilot's JavaScript runtime. Agent Plugins 1.0 plugins must use
+   this namespaced location; a root-level `extensions` folder is not loaded.
+   The plugin manifest repeats this location under
+   `extensions.com.github.copilot.path` to make the extension's entry point
+   visible to readers. This is descriptive metadata; Copilot discovers the
+   extension by its required location. Copilot also supplies the
+   `@microsoft/copilot-sdk` import; the plugin does not install that package.
+2. The extension resolves the installed plugin root from its own file URL, then
+   selects an absolute binary path using `process.platform` and `process.arch`.
+   It checks that the binary exists and is executable so failures name the path.
+3. The extension passes that path to `joinSession({ mcp: { servers: ... } })`.
+   This plugin has no `mcp.json` and no separate launcher.
+4. Registration is enough: the extension does not spawn the binary or call
+   `startServer`. Copilot manages the server process and its MCP stdio
+   connection. It may start the server during discovery, before a tool is called.
 
-Copilot CLI's standalone executable can contain its own JavaScript runtime
-without exposing a general-purpose `node` command. Installing Copilot CLI or
-Copilot App therefore does not guarantee this prerequisite is satisfied.
-Restart the terminal or app after installing Node or changing PATH.
+The extension has no `extension.json` sidecar, so it starts eagerly and
+registers the server when each session loads the enabled plugin. It reloads
+when the foreground session is replaced, such as with `/clear`. The extension's
+own stdout is used by its SDK connection; the native server gets its own stdio
+connection to Copilot.
 
-This is an MCP plugin, **not a Copilot JavaScript extension**. CLI extensions
-are launched through Copilot's managed runtime; that mechanism does not apply
-to this plugin's MCP `command`. No `npm install` is needed for this sample.
+Installing or enabling this plugin means trusting and running its extension
+code on your computer in each session that loads it. The extension runs with
+your user privileges, subject to local Copilot and operating-system controls.
+Review the source before installing.
 
 ## Contents
 
 ```text
-.github\
-  plugin\
-    marketplace.json
+.github\plugin\marketplace.json        Lists both plugins
 plugins\
-  native-mcp-plugin-sample\
+  native-mcp-node-launcher\            Approach 1
     plugin.json
     mcp.json
     launch.cjs
-    bin\
-      win32-x64\server.exe
-      darwin-arm64\server
-      darwin-x64\server
-    native\
-      go.mod
-      main.go
-    build.cjs
+    bin\...                            Native executables (copy)
+  native-mcp-extension\                Approach 2
+    plugin.json
+    com.github.copilot\extensions\native-mcp\extension.mjs
+    bin\...                            Native executables (copy)
+native\                                Dummy Go server source (shared)
+build.cjs                              Builds binaries into both plugins
 package.json
-test\
-  server.test.cjs
+test\server.test.cjs
 ```
 
-| File or directory | Responsibility |
-| --- | --- |
-| `.github\plugin\marketplace.json` | Lists the plugin and its repository-relative source. |
-| `plugins\native-mcp-plugin-sample\plugin.json` | Plugin identity, version, and format declaration. |
-| `plugins\native-mcp-plugin-sample\mcp.json` | Registers the stdio server and launches the JavaScript entry point. |
-| `plugins\native-mcp-plugin-sample\launch.cjs` | Selects and starts a bundled executable; required at runtime. |
-| `plugins\native-mcp-plugin-sample\bin` | Prebuilt native executables; required at runtime. |
-| `plugins\native-mcp-plugin-sample\native` | Dummy Go server source; needed only to rebuild the sample binaries. |
-| `plugins\native-mcp-plugin-sample\build.cjs` | Cross-compiles the dummy server for the three configured targets. |
-| `package.json` | Repository-root build/test commands; no third-party JS dependencies. |
-| `test\server.test.cjs` | Checks the marketplace entry and exercises the real launcher and host-platform binary. |
+| File or directory | Used by | Responsibility |
+| --- | --- | --- |
+| `.github\plugin\marketplace.json` | Both | Lists both plugins and their repository-relative sources. |
+| `plugins\*\plugin.json` | Each plugin | Plugin identity, version, and format declaration. |
+| `plugins\native-mcp-node-launcher\mcp.json` | Approach 1 | Registers the server as `node ${PLUGIN_ROOT}/launch.cjs`. |
+| `plugins\native-mcp-node-launcher\launch.cjs` | Approach 1 | Selects a binary and runs it with inherited stdio. |
+| `plugins\native-mcp-extension\plugin.json` | Approach 2 | Identifies the plugin and documents the extension entry point in client-specific metadata. |
+| `plugins\native-mcp-extension\com.github.copilot\extensions\native-mcp\extension.mjs` | Approach 2 | Selects a binary and registers it with the session. |
+| `plugins\*\bin` | Each plugin | Prebuilt native executables required at runtime. |
+| `native` | Developers only | Dummy Go server source, needed only to rebuild the binaries. |
+| `build.cjs` | Developers only | Cross-compiles the dummy server and copies it into both plugins. |
+| `package.json` | Developers only | Build and test commands; no third-party JS dependencies. |
+| `test\server.test.cjs` | Developers only | Tests marketplace linkage, both selection scripts, and the host-platform server. |
 
-The executable paths below are relative to `plugins\native-mcp-plugin-sample`.
+Each plugin carries its own copy of the binaries because an installed plugin
+cannot reference files outside its own directory. Paths below are relative to
+either plugin root.
 
-| Launcher platform | Native executable |
+| Selection process platform | Native executable |
 | --- | --- |
 | Windows x64 (`win32-x64`) | `bin\win32-x64\server.exe` |
 | macOS Apple Silicon (`darwin-arm64`) | `bin\darwin-arm64\server` |
 | macOS Intel (`darwin-x64`) | `bin\darwin-x64\server` |
 
-Other platforms, including Linux and Windows ARM64 Node processes, fail with an
-explicit diagnostic. Architecture follows the Node process: an x64 Node running
-under Rosetta on Apple Silicon selects the Intel binary.
+Other platforms, including Linux and Windows ARM64, fail with an explicit
+`Unsupported platform` diagnostic.
 
-## Try it in Copilot CLI
+The server's `native_platform` tool returns the OS and architecture compiled
+into the running Go executable. The Go implementation is a small protocol
+demonstration, not a production MCP framework; use your existing MCP
+implementation or SDK for a real server.
 
-Confirm `node --version` works in the environment that starts Copilot. If you
-previously installed the plugin directly, first uninstall that copy with
-`copilot plugin uninstall native-mcp-plugin-sample`.
+## Install and try it in Copilot CLI
 
-Register the GitHub marketplace and install the plugin:
+Register the GitHub marketplace:
 
 ```powershell
 copilot plugin marketplace add mjrousos/native-mcp-plugin-sample
-copilot plugin install native-mcp-plugin-sample@native-mcp-samples
 ```
 
-Then start a new session. To load local edits for just one CLI session instead,
-run this from the plugin directory `plugins\native-mcp-plugin-sample`:
+If you installed an earlier version of this sample, which used the plugin name
+`native-mcp-plugin-sample`, uninstall it first with
+`copilot plugin uninstall native-mcp-plugin-sample@native-mcp-samples` and run
+`copilot plugin marketplace update native-mcp-samples`.
+
+### Approach 1: Node.js launcher
+
+Install Node.js 22 or later and make sure `node` is on PATH, then:
 
 ```powershell
-copilot --plugin-dir .
+copilot plugin install native-mcp-node-launcher@native-mcp-samples
+copilot
 ```
 
-Use `/mcp` to confirm `native-platform-demo` connected. Ask:
+In the session, run `/mcp list` and confirm `native-platform-node` is
+connected.
+
+### Approach 2: Copilot extension
+
+Node.js is not required. Install the plugin and start a session with
+experimental features enabled:
+
+```powershell
+copilot plugin install native-mcp-extension@native-mcp-samples
+copilot --experimental
+```
+
+Alternatively, run `/settings experimental on` in Copilot CLI and restart. In
+the new session, run `/extensions manage` and confirm the plugin's `native-mcp`
+extension is listed and enabled. Then run `/mcp list` and confirm
+`native-platform-extension` is connected. Because the extension registers the
+server at session runtime, inspect it with `/mcp list` inside the session
+rather than the shell command `copilot mcp list`, which shows configuration.
+
+### Call the tool
+
+Ask Copilot:
 
 > Call the native_platform tool and tell me which OS and architecture it reports.
 
@@ -167,22 +244,37 @@ Hello from a native MCP server! OS=windows ARCH=amd64
 ```
 
 The macOS binaries report `OS=darwin` and either `ARCH=arm64` or `ARCH=amd64`.
-All binaries are real native executables; the JavaScript launcher does not
-implement the MCP server itself.
+In both approaches the response comes from a native executable, not from
+JavaScript.
 
-Plugin configuration uses Agent Plugins 1.0. `${PLUGIN_ROOT}` resolves the
-installed plugin's location, and the launcher resolves binaries relative to
-itself, not the user's working directory. Copilot manages the server process;
-this is not an install hook or a background daemon.
+### Update or try local edits
+
+To pick up new versions:
+
+```powershell
+copilot plugin marketplace update native-mcp-samples
+copilot plugin update <plugin-name>@native-mcp-samples
+```
+
+To try local edits instead of the marketplace copy, first disable the installed
+copy (`copilot plugin disable <plugin-name>@native-mcp-samples`) so the same
+server is not registered twice. Then run from the plugin's directory, adding
+`--experimental` for the extension plugin:
+
+```powershell
+copilot --plugin-dir .
+```
+
+Afterward, re-enable the marketplace plugin with `copilot plugin enable`.
 
 ## macOS distribution
 
-When copying from Windows, preserve or restore executable permissions for
-**both** macOS binaries. In a macOS terminal, from the repository root:
+When copying from Windows, preserve or restore executable permissions for the
+macOS binaries in **both** plugins. In a macOS terminal, from the repository
+root:
 
 ```bash
-cd plugins/native-mcp-plugin-sample
-chmod +x bin/darwin-arm64/server bin/darwin-x64/server
+chmod +x plugins/*/bin/darwin-*/server
 ```
 
 For Git distribution, record their executable bits in the Git index. For archive
@@ -192,8 +284,9 @@ distribution must account for your normal macOS signing and Gatekeeper workflow.
 
 ## Rebuild and test
 
-Rebuilding requires Go 1.22 or later and Node.js 22 or later. Run from the
-repository root:
+These are **developer** prerequisites, not plugin-user prerequisites: tests
+require Node.js 22 or later; rebuilding also requires Go 1.22 or later. Run from
+the repository root:
 
 ```powershell
 npm run build
@@ -201,88 +294,73 @@ npm test
 ```
 
 The build produces Windows x64, macOS ARM64, and macOS x64 binaries using Go's
-cross-compiler with CGO disabled. No platform SDKs or downloaded modules are
-needed. Each binary is self-contained.
+cross-compiler with CGO disabled, and copies each into both plugins. No platform
+SDKs or downloaded modules are needed. Each binary is self-contained.
 
-The tests verify that the marketplace points to the plugin and its MCP launcher.
-They also launch the actual server through `launch.cjs`, exercise initialization,
-protocol-version negotiation, tool discovery, a tool call, ping, malformed input,
-and error handling, and check the missing-binary diagnostic. They execute the
-binary for the current host; cross-compiling a macOS binary on Windows does not
-prove it runs on macOS.
+The tests check that:
 
-Build metadata can be inspected with `go version -m` followed by a binary's path.
+- the marketplace lists both plugins, each with only its own mechanism, and
+  that both plugins bundle identical binaries;
+- the Node.js launcher rejects unsupported platforms and relays a full MCP
+  exchange to the host-platform binary;
+- the extension registers the right binary for every supported platform (with
+  only the SDK connection replaced by a test stub), from a path containing
+  spaces, and reports unsupported platforms and missing binaries;
+- the host-platform native binary handles initialization, tool discovery and
+  invocation, ping, malformed input, and errors from a different working
+  directory.
 
-### Validation performed
+On a host without a bundled binary, the native protocol tests are skipped.
 
-- `npm run build`: passed in an isolated copy; produced all three native binaries.
-- `npm test`: passed five tests on Windows x64, including a marketplace
-  configuration check and a regression test for `2025-03-26` negotiation.
-- `go vet .` from `plugins\native-mcp-plugin-sample\native`: passed.
-- `go version -m` for each binary: confirmed Windows AMD64, macOS ARM64, and
-  macOS AMD64 target metadata, all with CGO disabled.
-- Copilot CLI discovery via `--plugin-dir` and
-  `mcp get native-platform-demo --json`: passed; Copilot discovered the enabled
-  plugin MCP configuration.
-- Copilot CLI marketplace registration and installation passed from local and
-  Git-backed test marketplaces; a tool call through the installed plugin passed.
+The server supports protocol versions `2024-11-05`, `2025-06-18`, and
+`2025-11-25`. For other requested versions it proposes `2025-11-25`; the client
+must support that version to continue. It deliberately does not negotiate
+`2025-03-26`, which requires JSON-RPC batching that this sample does not implement.
 
-The protocol tests run locally without model requests or authentication.
-The macOS binaries were cross-compiled, not executed on this Windows machine.
-Copilot App was not tested.
+The automated tests do not require authentication or model requests. With
+Copilot CLI 1.0.115-3 on Windows x64, the extension plugin registered and called
+the native server with `node` absent from Copilot's PATH, including from a
+relocated plugin path containing spaces. The macOS binaries can be
+cross-compiled on Windows, but must also be tested on macOS.
 
 ## Apply this technique to your own native MCP server
 
-The paths in these steps are relative to the plugin directory,
-`plugins\native-mcp-plugin-sample`.
+Start from the plugin for the approach you chose and copy it as a whole.
 
 1. **Build your native releases.** Produce one executable for each OS and CPU
-   architecture you support, using your implementation's build system and
-   toolchains.
-   The Go cross-compilation script is only a convenience for this dummy server;
-   replace it with the build process appropriate for your server.
-2. **Copy the releases into `bin`.** Replace the existing files, or change the
-   `binaries` mapping in `launch.cjs` to match your directory and executable
-   names. Include any required DLLs, shared libraries, and resource files using
-   the layout your application expects. This sample's Go binaries do not need
-   those dependencies, but that is not necessarily true of other native binaries.
-3. **Keep the launcher and MCP configuration.** Retain `type: "stdio"`,
-   `command: "node"`, and the plugin-root-relative launcher argument. Change
-   `plugin.json`'s name, version, and description for your package, and rename
-   the `native-platform-demo` entry in `mcp.json` as appropriate. That entry is
-   the server's configuration name; tool names still come from your server's
-   `tools/list` response.
-4. **Supply your server's startup options.** Put extra arguments after the
-   launcher path in `mcp.json`; the launcher forwards them unchanged. Use the
-   server entry's `env` for configuration variables and `cwd` if your server
-   requires a particular working directory. Do not assume the user's project
-   directory is the plugin directory.
-5. **Replace the sample-only build and tests.** Do not run `npm run build`
-   after copying your own binaries: it overwrites them with the Go dummy server.
-   Update or remove `build.cjs`, the `native` sources, and the build command.
-   Adapt the protocol tests to your server's actual tools and expected results.
-6. **Test and distribute the whole plugin.** Exercise initialization, discovery,
-   and a tool call on every supported OS/architecture. Preserve executable
-   permissions, handle signing and native dependencies, and document the Node
-   prerequisite. Update the marketplace catalog to point to your plugin
-   directory and include its binaries; consumers should not need your compiler.
+   architecture you support using your server's build system and toolchains.
+2. **Copy the releases into `bin`.** Replace the existing files or update the
+   `binaries` mapping in `launch.cjs` or `extension.mjs`. Include any required
+   DLLs, shared libraries, and resource files. The sample's Go binaries are
+   self-contained, but that is not necessarily true of other native binaries.
+3. **Rename the server and plugin.** Change the server name
+   (`native-platform-node` in `mcp.json`, or `native-platform-extension` in the
+   `joinSession` call); tool names still come from your server's `tools/list`
+   response. Update the plugin name, version, and description in both
+   `plugin.json` and the marketplace catalog.
+4. **Supply startup options if needed.**
+   - Launcher: add arguments to `args` in `mcp.json` (they are forwarded to the
+     native server) or an `env` object.
+   - Extension: the server configuration can include `args`, `env`, and
+     `workingDirectory` alongside `type` and `command`, for example:
 
-For example, if your server accepts `--transport stdio`, replace its server entry
-in `mcp.json` with the following. These flags are illustrative: the dummy server
-does not need them, and your server may use different options.
+     ```javascript
+     args: ["--transport", "stdio"],
+     workingDirectory: pluginRoot,
+     env: { EXAMPLE_SETTING: "value" },
+     ```
 
-```json
-{
-  "type": "stdio",
-  "command": "node",
-  "args": ["${PLUGIN_ROOT}/launch.cjs", "--transport", "stdio"],
-  "cwd": "${PLUGIN_ROOT}"
-}
-```
+   These options are illustrative; the dummy server does not need them.
+5. **Replace the sample-only build and tests.** `npm run build` overwrites the
+   binaries with the Go dummy server. Update or remove `build.cjs`, the `native`
+   sources, and the build command, and adapt the tests to your server.
+6. **Test and distribute the whole plugin.** Exercise registration, discovery,
+   and a tool call on every supported OS and architecture. Preserve executable
+   permissions, handle signing and native dependencies, and include the
+   selection script and binaries in the marketplace plugin.
 
-To add another platform, add both a native executable and a launcher mapping.
-For example, a Linux x64 build in `bin\linux-x64\server` needs this entry in
-`binaries`:
+To add another platform, include its native executable and add a mapping to
+`binaries`. For example, a Linux x64 build in `bin\linux-x64\server` needs:
 
 ```javascript
 "linux-x64": ["linux-x64", "server"],
@@ -290,40 +368,29 @@ For example, a Linux x64 build in `bin\linux-x64\server` needs this entry in
 
 If you are still using the Go sample, also extend the build script's `targets`
 array with `goos: "linux"` and `goarch: "amd64"`. Node calls the architecture
-`x64`, whereas Go calls that same target `amd64`. Simply adding a mapping does
-not produce the binary or make it compatible with every Linux distribution.
+`x64`, whereas Go calls that target `amd64`. A mapping alone does not produce
+the binary or make it compatible with every Linux distribution.
 
-The launcher passes additional arguments through, inherits the environment, and
-does not invoke a shell. Keep diagnostic messages on stderr: stdout is reserved
-for newline-delimited MCP JSON-RPC messages. On EOF the dummy server exits, and
-the launcher propagates its exit code.
-
-Signal forwarding is platform-dependent. The launcher registers SIGINT and
-SIGTERM handlers and attempts to forward signals that Node can deliver to those
-handlers. On Windows, programmatic SIGTERM terminates the launcher without
-running its handler. Forcibly terminating the wrapper does not guarantee that its
-native child terminates, especially if the child's stdin remains open. EOF
-shutdown works for this dummy server, but any replacement server must implement
-its own appropriate shutdown behavior. Guaranteed process-tree cleanup would
-require additional platform-specific supervision, which is outside this sample.
+Keep native server diagnostics on stderr: its stdout is reserved for MCP
+JSON-RPC messages. With the extension, Copilot owns the server process, so do
+not spawn the server from the extension or connect it to the extension's stdio.
 
 ## Troubleshooting
 
-| Symptom | Check |
-| --- | --- |
-| Copilot cannot find `node` | Install Node and confirm it is on the PATH inherited by the Copilot process, not just another terminal. |
-| `Unsupported platform` | Check the Node process's OS/architecture and add a matching executable and launcher mapping. |
-| `Failed to start ... ENOENT` | Confirm the selected binary and any required runtime loader are present in the installed copy. |
-| Permission denied on macOS | Restore executable permissions and check the platform's signing/quarantine diagnostics. |
-| Server starts but MCP fails | Keep stdout protocol-only, use stdio mode, and inspect stderr for native dependency or startup errors. |
-| Local edits are not reflected | Use `--plugin-dir` from the plugin directory in a new session, or publish changes and update the marketplace plugin. |
-
-This example verifies the technique with Copilot CLI. It does not establish
-Copilot App compatibility; confirm the target client's plugin-format and stdio
-MCP support before distributing it there.
+| Symptom | Approach | Check |
+| --- | --- | --- |
+| Server fails with `node` not found | 1 | Install Node.js 22+ and make sure `node` is on the PATH Copilot inherits; restart the terminal or app. |
+| Extension or server is missing | 2 | Start a new session with experimental features enabled; check that the plugin and extension are enabled in `/plugin` and `/extensions manage`. |
+| `Unsupported platform` | Both | Check the selection process's OS/architecture and add a matching executable and mapping. |
+| Binary missing or fails to start | Both | Confirm the selected binary and any required runtime libraries are present in the installed plugin. Inspect `/mcp list` for the failure. |
+| Permission denied on macOS | Both | Restore executable permissions and check the platform's signing/quarantine diagnostics. |
+| Server starts but MCP fails | Both | Keep stdout protocol-only, use stdio mode, and inspect stderr for native dependency or startup errors. |
+| Tool appears twice | Both | Only one of the two sample plugins should be enabled. |
+| Local edits are not reflected | Both | Use `--plugin-dir` from the plugin directory in a new session, or publish changes and update the marketplace plugin. |
 
 ## References
 
+- [Creating a Copilot CLI extension](https://docs.github.com/en/copilot/tutorials/create-an-extension)
 - [Creating a Copilot CLI plugin](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/plugins-creating)
 - [Creating and sharing a plugin marketplace](https://docs.github.com/en/copilot/how-tos/copilot-on-github/customize-copilot/create-and-share-plugin-marketplaces)
 - [Copilot CLI plugin reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference)

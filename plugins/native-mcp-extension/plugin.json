@@ -1,0 +1,11 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "native-mcp-extension",
+  "version": "1.1.0",
+  "description": "Register a bundled native MCP server using a Copilot extension (no Node.js install required; experimental).",
+  "extensions": {
+    "com.github.copilot": {
+      "path": "com.github.copilot/extensions/native-mcp/extension.mjs"
+    }
+  }
+}
