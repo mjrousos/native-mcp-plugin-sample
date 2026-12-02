@@ -112,8 +112,11 @@ Native MCP server handles initialize, tools/list, and tools/call
    `com.github.copilot\extensions\native-mcp\extension.mjs` in the plugin and
    runs it with Copilot's JavaScript runtime. Agent Plugins 1.0 plugins must use
    this namespaced location; a root-level `extensions` folder is not loaded.
-   Copilot also supplies the `@microsoft/copilot-sdk` import; the plugin does
-   not install that package.
+   The plugin manifest repeats this location under
+   `extensions.com.github.copilot.path` to make the extension's entry point
+   visible to readers. This is descriptive metadata; Copilot discovers the
+   extension by its required location. Copilot also supplies the
+   `@microsoft/copilot-sdk` import; the plugin does not install that package.
 2. The extension resolves the installed plugin root from its own file URL, then
    selects an absolute binary path using `process.platform` and `process.arch`.
    It checks that the binary exists and is executable so failures name the path.
@@ -160,6 +163,7 @@ test\server.test.cjs
 | `plugins\*\plugin.json` | Each plugin | Plugin identity, version, and format declaration. |
 | `plugins\native-mcp-node-launcher\mcp.json` | Approach 1 | Registers the server as `node ${PLUGIN_ROOT}/launch.cjs`. |
 | `plugins\native-mcp-node-launcher\launch.cjs` | Approach 1 | Selects a binary and runs it with inherited stdio. |
+| `plugins\native-mcp-extension\plugin.json` | Approach 2 | Identifies the plugin and documents the extension entry point in client-specific metadata. |
 | `plugins\native-mcp-extension\com.github.copilot\extensions\native-mcp\extension.mjs` | Approach 2 | Selects a binary and registers it with the session. |
 | `plugins\*\bin` | Each plugin | Prebuilt native executables required at runtime. |
 | `native` | Developers only | Dummy Go server source, needed only to rebuild the binaries. |

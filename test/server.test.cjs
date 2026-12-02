@@ -50,6 +50,12 @@ test("marketplace lists one plugin per approach, each using only its own mechani
     const manifest = JSON.parse(fs.readFileSync(path.join(roots[entry.name], "plugin.json"), "utf8"));
     assert.equal(entry.name, manifest.name);
     assert.equal(entry.version, manifest.version);
+    if (entry.name === "native-mcp-extension") {
+      assert.equal(
+        manifest.extensions["com.github.copilot"].path,
+        "com.github.copilot/extensions/native-mcp/extension.mjs",
+      );
+    }
   }
 
   assert.ok(fs.existsSync(extension), "extension plugin must include the extension");

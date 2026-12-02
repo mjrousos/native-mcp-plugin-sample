@@ -35,8 +35,9 @@ try {
   );
 }
 
-// Register the executable; do not spawn it here. Copilot starts the server
-// when needed and manages its MCP stdio connection and process lifecycle.
+// Register the MCP server with Copilot using the selected platform-specific
+// absolute binary path; do not spawn it here. Copilot starts the server when
+// needed and manages its MCP stdio connection and process lifecycle.
 await joinSession({
   mcp: {
     servers: {
