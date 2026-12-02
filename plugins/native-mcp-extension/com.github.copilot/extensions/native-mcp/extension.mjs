@@ -1,3 +1,7 @@
+// Copilot runs this extension with its own JavaScript runtime, so users do not
+// need Node.js installed. It selects the native MCP server for the current OS
+// and CPU architecture and registers it with the session. This plugin has no
+// mcp.json; compare with plugins/native-mcp-node-launcher for that approach.
 import { accessSync, constants } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,7 +40,7 @@ try {
 await joinSession({
   mcp: {
     servers: {
-      "native-platform-demo": {
+      "native-platform-extension": {
         type: "stdio",
         command: serverPath,
         tools: ["*"],

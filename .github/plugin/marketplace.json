@@ -5,10 +5,16 @@
   },
   "plugins": [
     {
-      "name": "native-mcp-plugin-sample",
-      "description": "Register a bundled native MCP server using a Copilot extension.",
+      "name": "native-mcp-node-launcher",
+      "description": "Launch a bundled native MCP server through a Node.js launcher in mcp.json (requires Node.js on PATH).",
       "version": "1.1.0",
-      "source": "./plugins/native-mcp-plugin-sample"
+      "source": "./plugins/native-mcp-node-launcher"
+    },
+    {
+      "name": "native-mcp-extension",
+      "description": "Register a bundled native MCP server using a Copilot extension (no Node.js install required; experimental).",
+      "version": "1.1.0",
+      "source": "./plugins/native-mcp-extension"
     }
   ]
 }
