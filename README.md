@@ -237,6 +237,10 @@ Ask Copilot:
 
 > Call the native_platform tool and tell me which OS and architecture it reports.
 
+For example, Copilot invokes the tool through the extension's MCP server:
+
+![Copilot CLI calling native_platform through the native-platform-extension MCP server](docs/images/native-platform-tool.png)
+
 The Windows x64 binary returns:
 
 ```text
